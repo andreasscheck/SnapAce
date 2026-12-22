@@ -22,9 +22,7 @@
 set -euo pipefail
 
 SNAPACE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# v2.0.0 has no paxx12 tag yet - only the rolling `develop` build - so the
-# default pins the develop commit that build was made from.
-FIRMWARE_TAG="${1:-1c075c4}"
+FIRMWARE_TAG="${1:-v2.1.2-paxx12-25}"
 FIRMWARE_REPO_URL="https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware.git"
 FIRMWARE_REPO_DIR="${FIRMWARE_REPO_DIR:-$(cd "$SNAPACE_DIR/.." && pwd)/SnapmakerU1-Extended-Firmware}"
 MOD_NAME="${MOD_NAME:-andreasscheck}"
@@ -147,8 +145,35 @@ rm -rf "$FIRMWARE_REPO_DIR/tmp/cache-chroot"
 # ("hwver.sh should be 1000:1000, got 0:0"). The finished image is still
 # written to the repo's firmware/ directory.
 BUILD_VOLUME="${BUILD_VOLUME:-snapace-u1-build}"
+
+# Two of the firmware repo's helpers need a fix for local builds. Mount
+# patched copies over them rather than changing the checkout:
+# - chroot_firmware.sh hard-codes 1.1.1.1 as the chroot's DNS server, which
+#   isn't reachable from containers on every network. Use the build
+#   container's own resolver.
+# - cache_git.sh reuses an existing clone at whatever commit it is on unless
+#   CI is set, so a new firmware tag silently builds with old sources. Always
+#   check out the pinned commit (CI=1 would also rebuild the kernel).
+HELPERS_DIR="$FIRMWARE_REPO_DIR/scripts/helpers"
+PATCHED_HELPERS_DIR="$FIRMWARE_REPO_DIR/tmp/patched-helpers"
+mkdir -p "$PATCHED_HELPERS_DIR"
+sed 's#^echo "nameserver 1\.1\.1\.1" > \(.*\)$#cat /etc/resolv.conf > \1#' \
+  "$HELPERS_DIR/chroot_firmware.sh" > "$PATCHED_HELPERS_DIR/chroot_firmware.sh"
+sed 's#^elif \[\[ -n "\$CI" \]\]; then$#elif true; then#' \
+  "$HELPERS_DIR/cache_git.sh" > "$PATCHED_HELPERS_DIR/cache_git.sh"
+
+HELPER_MOUNTS=""
+for helper in chroot_firmware.sh cache_git.sh; do
+  if cmp -s "$HELPERS_DIR/$helper" "$PATCHED_HELPERS_DIR/$helper"; then
+    echo "!! $helper changed upstream, its local-build fix no longer applies."
+    exit 1
+  fi
+  chmod +x "$PATCHED_HELPERS_DIR/$helper"
+  HELPER_MOUNTS+=" -v $PATCHED_HELPERS_DIR/$helper:$HELPERS_DIR/$helper:ro"
+done
+
 ( cd "$FIRMWARE_REPO_DIR" && \
-    DOCKER_OPTS="--privileged -v $BUILD_VOLUME:/build" \
+    DOCKER_OPTS="--privileged -v $BUILD_VOLUME:/build$HELPER_MOUNTS" \
     ./dev.sh sudo make build "PROFILE=extended-$MOD_NAME" \
       "OUTPUT_FILE=$OUTPUT_FILE" "BUILD_DIR=/build/firmware" )
 

@@ -117,13 +117,11 @@ builds a full custom firmware `.bin` with these changes included, using the
 project's own overlay/mod build system (Docker required):
 
 ```bash
-scripts/build_custom_firmware.sh 1c075c4
+scripts/build_custom_firmware.sh v2.1.2-paxx12-25
 ```
 
-The argument is a firmware repo tag or commit. v2.0.0 is only available as
-paxx12's rolling `develop` build so far, so the default is the `develop`
-commit that build was made from (`1c075c4`); pass `v1.6.0-paxx12-22` for
-the last stable base.
+The argument is a firmware repo tag or commit and defaults to
+`v2.1.2-paxx12-25`.
 
 This clones the firmware repo (as a sibling directory by default), extracts
 the matching stock firmware, 3-way merges this repo's
@@ -281,7 +279,18 @@ tag (`vX.Y.Z-paxx12-N`) as its stock base — see
 [Alternative: bake SnapAce into a firmware image](#alternative-bake-snapace-into-a-firmware-image)
 for what that means for merging.
 
-### Unreleased ([`feature/v2.0.0-paxx12-develop`](https://github.com/andreasscheck/SnapAce/tree/feature/v2.0.0-paxx12-develop))
+### Unreleased ([`feature/v2.1.2-paxx12-25`](https://github.com/andreasscheck/SnapAce/tree/feature/v2.1.2-paxx12-25))
+
+- Bumped the firmware base to `v2.1.2-paxx12-25` (stock Snapmaker firmware
+  2.1.2.159): re-merged the ACE customizations onto the new stock
+  `filament_feed.py`, which now uses separate load and unload temperatures.
+  `extruder.py` is unchanged and `ace.py` needed no changes.
+- `build_custom_firmware.sh` now uses the build container's DNS server
+  inside the firmware chroot instead of a hard-coded `1.1.1.1`, and
+  checks out the pinned commit of cached third-party sources (OpenRFID,
+  v4l2-mpp, ...) instead of reusing whatever an earlier build left behind.
+
+### v2.0.0 development build ([`feature/v2.0.0-paxx12-develop`](https://github.com/andreasscheck/SnapAce/tree/feature/v2.0.0-paxx12-develop))
 
 - Bumped the firmware base to paxx12's rolling v2.0.0 `develop` build
   (`1c075c4`, stock Snapmaker firmware 2.0.0.205). Stock
