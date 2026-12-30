@@ -86,11 +86,17 @@ def make_ace():
     ace._config_extruder_gate_map = [0, 1, 2, 3]
     ace._saved_extruder_gate_map = None
     ace._gate_preloaded = [False, False, False, False]
+    ace._preload_retry = [False, False, False, False]
     ace.feed_length = 600
     ace.feed_speed = 50
     ace.retract_length = 100
     ace.retract_speed = 20
+    ace.max_dryer_temperature = 70
     return ace
+
+
+class FakeCommandError(Exception):
+    pass
 
 
 class FakeGCmd:
@@ -101,8 +107,10 @@ class FakeGCmd:
     def get(self, name, default=None):
         return self.params.get(name, default)
 
+    get_int = get
+
     def error(self, message):
-        return Exception(message)
+        return FakeCommandError(message)
 
     def respond_info(self, message):
         self.messages.append(message)
@@ -581,6 +589,80 @@ class AceQueueTests(unittest.TestCase):
         self.assertEqual(
             [('clear', 1), ('update', 1), ('clear', 3), ('update', 3)],
             calls)
+
+    def test_preload_retries_after_disconnect_without_raising(self):
+        ace = make_ace()
+        ace.gate_status = [0, 0, 0, 0]
+        feeds = []
+        ace._feed = lambda *args: feeds.append(args)
+        requests = []
+        ace.send_request = lambda request, callback: requests.append(callback)
+        slots = [{'index': i, 'status': 'empty', 'rfid': 0} for i in range(4)]
+        slots[2]['status'] = 'ready'
+        response = {'result': {'status': 'busy', 'slots': slots}}
+
+        ace._periodic_heartbeat_event(0.)
+        requests.pop()(ace, response)
+        ace._connected = False
+        ace.reactor.run_all()
+
+        self.assertEqual([], feeds)
+        self.assertEqual([False, False, True, False], ace._preload_retry)
+
+        ace._connected = True
+        response['result']['status'] = 'ready'
+        ace._periodic_heartbeat_event(0.)
+        requests.pop()(ace, response)
+        ace.reactor.run_all()
+
+        self.assertEqual([(2, 600, 50, 0)], feeds)
+        self.assertEqual([False] * 4, ace._preload_retry)
+        self.assertTrue(ace._gate_preloaded[2])
+
+        ace._periodic_heartbeat_event(0.)
+        requests.pop()(ace, response)
+        ace.reactor.run_all()
+        self.assertEqual(1, len(feeds))
+
+    def test_preload_is_not_retried_once_feeding_started(self):
+        ace = make_ace()
+
+        def feed(*args):
+            ace._connected = False
+            raise AceException('ACE disconnected')
+
+        ace._feed = feed
+        ace._pre_load(1)
+
+        self.assertEqual([False] * 4, ace._preload_retry)
+        self.assertFalse(ace._gate_preloaded[1])
+        self.assertEqual([], ace.printer.events)
+
+    def test_preload_survives_refused_save_variable(self):
+        ace = make_ace()
+        ace.save_variables = types.SimpleNamespace(allVariables={})
+
+        def refuse(script):
+            raise RuntimeError('Printer is shutdown')
+
+        ace.gcode.run_script_from_command = refuse
+        ace._feed = lambda *args: None
+        ace._pre_load(1)
+
+        self.assertTrue(ace._gate_preloaded[1])
+
+    def test_commands_report_ace_failure_as_command_error(self):
+        ace = make_ace()
+        ace._connected = False
+
+        for command, params in (
+                (ace.cmd_ACE_FEED, {'INDEX': 1, 'LENGTH': 10, 'SPEED': 10}),
+                (ace.cmd_ACE_RETRACT, {'INDEX': 1, 'LENGTH': 10, 'SPEED': 10}),
+                (ace.cmd_ACE_START_DRYING, {'TEMP': 50, 'DURATION': 10}),
+                (ace.cmd_ACE_STOP_DRYING, {})):
+            with self.subTest(command=command.__name__):
+                with self.assertRaises(FakeCommandError):
+                    command(FakeGCmd(**params))
 
 
 if __name__ == '__main__':

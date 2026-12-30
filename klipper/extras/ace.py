@@ -56,6 +56,8 @@ class BunnyAce:
         # can restore the regular preload position, including after a restart.
         self._gate_preloaded = [
             bool(value) for value in saved_gate_preloaded]
+        # Gates whose preload never started because the ACE disconnected.
+        self._preload_retry = [False, False, False, False]
 
         self.serial_id = config.get('serial', '/dev/serial/by-id/usb-ANYCUBIC_ACE_1-if00')
         self.baud = config.getint('baud', 115200)
@@ -337,9 +339,13 @@ class BunnyAce:
             return
         self._gate_preloaded[index] = preloaded
         if getattr(self, 'save_variables', None) is not None:
-            self.save_variable(
-                self.VARS_GATE_PRELOADED,
-                list(self._gate_preloaded), write=True)
+            try:
+                self.save_variable(
+                    self.VARS_GATE_PRELOADED,
+                    list(self._gate_preloaded), write=True)
+            except Exception:
+                # SAVE_VARIABLE is refused while Klipper is shut down.
+                logging.exception('ACE: unable to save gate preload state')
 
     def _get_next_request_id(self) -> int:
         self._request_id += 1
@@ -449,12 +455,28 @@ class BunnyAce:
         extruder = self.extruder_for_gate(gate)
         if extruder is None:
             return
-        self.log_always('Wait ACE preload')
-        self.wait_ace_ready()
-        self._feed(gate, self.feed_length, self.feed_speed, 0)
-        self._set_gate_preloaded(gate, True)
-        self.printer.send_event('ace:preload_complete', extruder)
-        self.log_always("Select AutoLoad from the menu")
+        # Runs as a reactor callback: an exception escaping from here shuts
+        # Klipper down, e.g. when the ACE is unplugged during a preload.
+        try:
+            self.log_always('Wait ACE preload')
+            try:
+                self.wait_ace_ready()
+            except AceException:
+                # Nothing was fed yet, so it is safe to start over once the
+                # ACE is back.
+                self._preload_retry[gate] = not self._connected
+                raise
+            self._feed(gate, self.feed_length, self.feed_speed, 0)
+            self._set_gate_preloaded(gate, True)
+            self.printer.send_event('ace:preload_complete', extruder)
+            self.log_always("Select AutoLoad from the menu")
+        except Exception as e:
+            logging.exception('ACE: preload of gate %d failed', gate)
+            if self._preload_retry[gate]:
+                hint = 'retrying when the ACE is connected again'
+            else:
+                hint = 'remove and reinsert the filament to try again'
+            self.log_error(f'ACE preload of gate {gate} failed: {e} - {hint}')
 
     def _periodic_heartbeat_event(self, eventtime):
         def callback(self, response):
@@ -462,9 +484,11 @@ class BunnyAce:
                 for i in range(4):
                     extruder_index = self.extruder_for_gate(i)
                     if (extruder_index is not None and
-                            self.gate_status[i] == GATE_EMPTY and
+                            (self.gate_status[i] == GATE_EMPTY or
+                             self._preload_retry[i]) and
                             response['result']['slots'][i]['status'] != 'empty'):
                         self.log_always('auto_feed')
+                        self._preload_retry[i] = False
                         self.reactor.register_async_callback(
                             (lambda et, c=self._pre_load, gate=i: c(gate)))
 
@@ -483,6 +507,7 @@ class BunnyAce:
                     self.gate_status[i] = GATE_EMPTY if response['result']['slots'][i]['status'] == 'empty' \
                         else GATE_AVAILABLE
                     if self.gate_status[i] == GATE_EMPTY:
+                        self._preload_retry[i] = False
                         self._set_gate_preloaded(i, False)
                 self._info = response['result']
 
@@ -834,6 +859,14 @@ class BunnyAce:
             self._wait_for_ace_job(job)
         return job
 
+    def _run_for_command(self, gcmd, fn, *args, **kwargs):
+        # Klipper shuts down when a command raises anything but its own
+        # command error, so a failed or disconnected ACE must not do that.
+        try:
+            return fn(*args, **kwargs)
+        except AceException as e:
+            raise gcmd.error(str(e))
+
     def _wait_for_ace_job(self, job):
         try:
             self._wait_until(
@@ -906,8 +939,9 @@ class BunnyAce:
         if temperature <= 0 or temperature > self.max_dryer_temperature:
             raise gcmd.error('Wrong temperature')
 
-        self._enqueue_ace_job(
-            self._start_drying_impl, temperature, duration,
+        self._run_for_command(
+            gcmd, self._enqueue_ace_job, self._start_drying_impl,
+            temperature, duration,
             _wait=True, _job_name='start drying')
 
     def _start_drying_impl(self, temperature, duration):
@@ -924,8 +958,9 @@ class BunnyAce:
     cmd_ACE_STOP_DRYING_help = 'Stops ACE Pro dryer'
 
     def cmd_ACE_STOP_DRYING(self, gcmd):
-        self._enqueue_ace_job(
-            self._stop_drying_impl, _wait=True, _job_name='stop drying')
+        self._run_for_command(
+            gcmd, self._enqueue_ace_job, self._stop_drying_impl,
+            _wait=True, _job_name='stop drying')
 
     def _stop_drying_impl(self):
         self._request_and_wait({"method": "drying_stop"})
@@ -1070,7 +1105,7 @@ class BunnyAce:
         if speed <= 0:
             raise gcmd.error('Wrong speed')
 
-        self._feed(index, length, speed)
+        self._run_for_command(gcmd, self._feed, index, length, speed)
 
     def _retract(self, index, length, speed):
         self._validate_index(index)
@@ -1111,7 +1146,7 @@ class BunnyAce:
         if speed <= 0:
             raise gcmd.error('Wrong speed')
 
-        self._retract(index, length, speed)
+        self._run_for_command(gcmd, self._retract, index, length, speed)
 
     def _set_feeding_speed(self, index, speed):
         self._validate_index(index)

@@ -289,6 +289,11 @@ for what that means for merging.
   inside the firmware chroot instead of a hard-coded `1.1.1.1`, and
   checks out the pinned commit of cached third-party sources (OpenRFID,
   v4l2-mpp, ...) instead of reusing whatever an earlier build left behind.
+- Fixed Klipper shutting down ("Unhandled exception during run") when the
+  ACE lost its USB connection or timed out during a preload. An interrupted
+  preload that hadn't started feeding is retried once the ACE is back. The
+  feed, retract and dryer commands now report such a failure as an error
+  instead of shutting Klipper down.
 
 ### v2.0.0 development build ([`feature/v2.0.0-paxx12-develop`](https://github.com/andreasscheck/SnapAce/tree/feature/v2.0.0-paxx12-develop))
 
