@@ -82,6 +82,7 @@ Integration of the Anycubic ACE Pro with the Snapmaker U1 printer as external fi
     *   Subtract approximately 5cm from this measurement.
     *   Open `ace.cfg` and find the `feed_length:` variable.
     *   Enter your calculated value (e.g., if the line is 80cm, set `feed_length: 750`).
+    *   If the tubes differ in length, override the value for single gates with `feed_length_gate0` to `feed_length_gate3`. The `/ace` page counts from 1, so its "Gate 1" is `feed_length_gate0`.
     *   *Goal:* The filament should stop approximately 5cm away from the toolhead after being fed from the ACE Pro gate.
 7.  **Restart:** Restart your printer to apply the changes.
 
@@ -185,8 +186,9 @@ and [ace-ui/](ace-ui/) is a static page that renders and acts on them.
 
 - **Per gate**: whether a spool is loaded, which extruder (if any) it
   feeds, the filament read off its RFID tag (material, brand, color), feed
-  assist status (on/off/switching), and buttons to feed/retract 2cm or
-  enable feed assist for that gate.
+  assist status (on/off/switching), and buttons to feed/retract a
+  length of your choice (2cm by default, remembered per gate in the browser)
+  or enable feed assist for that gate.
 
 Install:
 
@@ -294,6 +296,9 @@ for what that means for merging.
   preload that hadn't started feeding is retried once the ACE is back. The
   feed, retract and dryer commands now report such a failure as an error
   instead of shutting Klipper down.
+- Added `feed_length_gate0` to `feed_length_gate3` in `ace.cfg` to override
+  `feed_length` for single ACE gates.
+- The feed/retract length on the `/ace` page can now be changed per gate.
 
 ### v2.0.0 development build ([`feature/v2.0.0-paxx12-develop`](https://github.com/andreasscheck/SnapAce/tree/feature/v2.0.0-paxx12-develop))
 

@@ -245,24 +245,41 @@ function renderDryerControls() {
     document.getElementById('dryer-duration').disabled = drying;
 }
 
+// The cards themselves are only created once: status updates arrive about
+// every second, and rebuilding the jog length field would drop its focus
+// and whatever is being typed.
+const gateCards = [];
+
 function renderGates() {
     const grid = document.getElementById('gates-grid');
-    grid.innerHTML = '';
-
     const gateStatus = cachedAce.gate_status || [0, 0, 0, 0];
     const gateExtruder = cachedAce.gate_extruder || [null, null, null, null];
     const slots = cachedAce.slots || [{}, {}, {}, {}];
 
     for (let i = 0; i < 4; i++) {
-        grid.appendChild(createGateCard(i, gateStatus[i], gateExtruder[i], slots[i] || {}));
+        if (!gateCards[i]) {
+            gateCards[i] = createGateCard(i);
+            grid.appendChild(gateCards[i].card);
+        }
+        const { card, info, actions } = gateCards[i];
+        card.className = 'gate-card' + (gateStatus[i] !== GATE_EMPTY ? ' loaded' : '');
+        info.replaceChildren(createGateInfo(i, gateStatus[i], gateExtruder[i], slots[i] || {}));
+        updateGateActions(actions, i);
     }
 }
 
-function createGateCard(index, status, extruder, slot) {
-    const loaded = status !== GATE_EMPTY;
-
+function createGateCard(index) {
     const card = document.createElement('div');
-    card.className = 'gate-card' + (loaded ? ' loaded' : '');
+    const info = document.createElement('div');
+    info.className = 'gate-info';
+    const actions = createGateActions(index);
+    card.append(info, actions.element);
+    return { card, info, actions };
+}
+
+function createGateInfo(index, status, extruder, slot) {
+    const loaded = status !== GATE_EMPTY;
+    const card = document.createDocumentFragment();
 
     const header = document.createElement('div');
     header.className = 'gate-header';
@@ -292,7 +309,6 @@ function createGateCard(index, status, extruder, slot) {
         empty.className = 'gate-empty-msg';
         empty.textContent = 'No spool detected';
         card.appendChild(empty);
-        card.appendChild(createGateActions(index));
         return card;
     }
 
@@ -329,8 +345,6 @@ function createGateCard(index, status, extruder, slot) {
     rfid.textContent = hasRfid ? 'RFID tag read' : 'No RFID data';
     card.appendChild(rfid);
 
-    card.appendChild(createGateActions(index));
-
     return card;
 }
 
@@ -350,31 +364,79 @@ function createFeedAssistBadge(index) {
     return badge;
 }
 
-const JOG_LENGTH_MM = 20; // 2cm
+const JOG_DEFAULT_CM = 2;
+const JOG_MAX_CM = 100;
+
+function loadJogLength(index) {
+    try {
+        return localStorage.getItem(`ace-jog-cm-${index}`) || String(JOG_DEFAULT_CM);
+    } catch (err) {
+        return String(JOG_DEFAULT_CM);
+    }
+}
+
+function saveJogLength(index, value) {
+    try {
+        localStorage.setItem(`ace-jog-cm-${index}`, value);
+    } catch (err) {
+        // Storage unavailable - the value just isn't remembered.
+    }
+}
+
+// Jog length in whole mm, or null if the field doesn't hold a usable value.
+function parseJogLength(value) {
+    const cm = Number(value);
+    const mm = Math.round(cm * 10);
+    return mm >= 1 && cm <= JOG_MAX_CM ? mm : null;
+}
 
 function createGateActions(index) {
-    const actions = document.createElement('div');
-    actions.className = 'gate-actions';
+    const element = document.createElement('div');
+    element.className = 'gate-actions';
 
-    const mkBtn = (text, handler, wide, active) => {
+    const mkBtn = (text, handler, wide) => {
         const btn = document.createElement('button');
-        btn.className = 'gate-action-btn' + (wide ? ' wide' : '') + (active ? ' active' : '');
+        btn.className = 'gate-action-btn' + (wide ? ' wide' : '');
         btn.textContent = text;
-        btn.disabled = !wsReady;
         btn.addEventListener('click', handler);
         return btn;
     };
 
-    const feedAssistActive = cachedAce.feed_assist_index === index;
+    const lengthField = document.createElement('label');
+    lengthField.className = 'jog-length';
+    const length = document.createElement('input');
+    length.type = 'number';
+    length.min = '0.1';
+    length.max = String(JOG_MAX_CM);
+    length.step = 'any';
+    length.value = loadJogLength(index);
+    length.setAttribute('aria-label', `Gate ${index + 1} feed/retract length in cm`);
+    length.addEventListener('input', () => {
+        if (parseJogLength(length.value) !== null) saveJogLength(index, length.value);
+        updateGateActions(gateCards[index].actions, index);
+    });
+    lengthField.append(length, 'cm');
 
-    actions.appendChild(mkBtn('↧ Feed 2cm', () => feedGate(index)));
-    actions.appendChild(mkBtn('↥ Retract 2cm', () => retractGate(index)));
-    actions.appendChild(mkBtn(
-        feedAssistActive ? '⚡ Disable Feed Assist' : '⚡ Enable Feed Assist',
-        () => toggleFeedAssist(index, feedAssistActive),
-        true,
-        feedAssistActive));
-    return actions;
+    const feed = mkBtn('↧ Feed', () => feedGate(index, parseJogLength(length.value)));
+    const retract = mkBtn('↥ Retract', () => retractGate(index, parseJogLength(length.value)));
+    const assist = mkBtn('', () => toggleFeedAssist(
+        index, cachedAce.feed_assist_index === index), true);
+
+    element.append(feed, lengthField, retract, assist);
+    return { element, length, feed, retract, assist };
+}
+
+function updateGateActions({ length, feed, retract, assist }, index) {
+    const validLength = parseJogLength(length.value) !== null;
+    length.classList.toggle('invalid', !validLength);
+    length.title = validLength ? '' : `Enter a length from 0.1 to ${JOG_MAX_CM} cm`;
+    feed.disabled = !wsReady || !validLength;
+    retract.disabled = !wsReady || !validLength;
+
+    const feedAssistActive = cachedAce.feed_assist_index === index;
+    assist.textContent = feedAssistActive ? '⚡ Disable Feed Assist' : '⚡ Enable Feed Assist';
+    assist.classList.toggle('active', feedAssistActive);
+    assist.disabled = !wsReady;
 }
 
 async function sendGcode(script) {
@@ -389,21 +451,21 @@ async function sendGcode(script) {
     }
 }
 
-async function feedGate(index) {
+async function feedGate(index, lengthMm) {
     try {
         showStatus(`Feeding gate ${index + 1}…`, 'info');
-        await sendGcode(`ACE_FEED INDEX=${index} LENGTH=${JOG_LENGTH_MM}`);
-        showStatus(`Gate ${index + 1} fed ${JOG_LENGTH_MM}mm`, 'success');
+        await sendGcode(`ACE_FEED INDEX=${index} LENGTH=${lengthMm}`);
+        showStatus(`Gate ${index + 1} fed ${lengthMm / 10}cm`, 'success');
     } catch (err) {
         showStatus(`Feed failed: ${err.message}`, 'error');
     }
 }
 
-async function retractGate(index) {
+async function retractGate(index, lengthMm) {
     try {
         showStatus(`Retracting gate ${index + 1}…`, 'info');
-        await sendGcode(`ACE_RETRACT INDEX=${index} LENGTH=${JOG_LENGTH_MM}`);
-        showStatus(`Gate ${index + 1} retracted ${JOG_LENGTH_MM}mm`, 'success');
+        await sendGcode(`ACE_RETRACT INDEX=${index} LENGTH=${lengthMm}`);
+        showStatus(`Gate ${index + 1} retracted ${lengthMm / 10}cm`, 'success');
     } catch (err) {
         showStatus(`Retract failed: ${err.message}`, 'error');
     }

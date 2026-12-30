@@ -312,15 +312,43 @@ header h1 {
 
 .gate-actions {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr auto 1fr;
     gap: 8px;
     margin-top: 4px;
 }
+
+/* Lets the card lay out the status rows as if they were its own children. */
+.gate-info { display: contents; }
+
+.jog-length {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--muted);
+}
+
+.jog-length input {
+    width: 44px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--item);
+    color: var(--text);
+    font-size: 12px;
+    text-align: right;
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+
+.jog-length input::-webkit-inner-spin-button { display: none; }
+.jog-length input.invalid { border-color: var(--error); }
 
 .gate-action-btn.wide { grid-column: 1 / -1; }
 
 .gate-action-btn {
     padding: 6px 8px;
+    white-space: nowrap;
     border: none;
     border-radius: 6px;
     background: var(--item);

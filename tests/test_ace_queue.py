@@ -87,7 +87,7 @@ def make_ace():
     ace._saved_extruder_gate_map = None
     ace._gate_preloaded = [False, False, False, False]
     ace._preload_retry = [False, False, False, False]
-    ace.feed_length = 600
+    ace.gate_feed_length = [600, 600, 600, 600]
     ace.feed_speed = 50
     ace.retract_length = 100
     ace.retract_speed = 20
@@ -623,6 +623,55 @@ class AceQueueTests(unittest.TestCase):
         requests.pop()(ace, response)
         ace.reactor.run_all()
         self.assertEqual(1, len(feeds))
+
+    def test_feed_length_is_taken_from_the_gate(self):
+        ace = make_ace()
+        ace.gate_feed_length = [600, 520, 600, 700]
+        feeds = []
+        ace._feed = lambda *args: feeds.append(args)
+
+        ace._pre_load(1)
+        ace.prepare_gate_for_load(3)
+
+        self.assertEqual([(1, 520, 50, 0), (3, 700, 50, 0)], feeds)
+
+    def test_feed_length_configuration(self):
+        class FakeConfig:
+            error = ValueError
+
+            def __init__(self, **options):
+                self.options = options
+
+            def get_printer(self):
+                printer = FakePrinter()
+                printer.get_reactor = FakeReactor
+                printer.register_event_handler = lambda *args: None
+                gcode = types.SimpleNamespace(
+                    register_command=lambda *args, **kwargs: None)
+                variables = types.SimpleNamespace(
+                    allVariables={'ace__revision': 0})
+                printer.lookup_object = lambda name, default=None: {
+                    'gcode': gcode, 'save_variables': variables,
+                }.get(name, default)
+                return printer
+
+            def get_name(self):
+                return 'ace'
+
+            def get(self, name, default=None, **kwargs):
+                return self.options.get(name, default)
+
+            getint = getfloat = getboolean = get
+
+        self.assertEqual(
+            [600] * 4, BunnyAce(FakeConfig(feed_length=600)).gate_feed_length)
+        self.assertEqual(
+            [600, 520, 600, 700],
+            BunnyAce(FakeConfig(
+                feed_length=600, feed_length_gate1=520,
+                feed_length_gate3=700)).gate_feed_length)
+        with self.assertRaises(ValueError):
+            BunnyAce(FakeConfig(feed_length=600, feed_length_gate2=0))
 
     def test_preload_is_not_retried_once_feeding_started(self):
         ace = make_ace()

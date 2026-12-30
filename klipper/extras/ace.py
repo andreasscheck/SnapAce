@@ -66,6 +66,14 @@ class BunnyAce:
         self.retract_speed = config.getint('retract_speed', 50)
         self.retract_length = config.getint('retract_length', 100)
         self.feed_length = config.getint('feed_length', 100)
+        # Optional per-gate override, for tubes of different lengths.
+        self.gate_feed_length = [
+            config.getint(f'feed_length_gate{gate}', self.feed_length)
+            for gate in range(4)]
+        for gate, length in enumerate(self.gate_feed_length):
+            if length <= 0:
+                raise config.error(
+                    f'feed_length for ACE gate {gate} must be above 0')
         self.max_dryer_temperature = config.getint('max_dryer_temperature', 55)
         self.operation_timeout = config.getfloat(
             'operation_timeout', 30., above=0.)
@@ -466,7 +474,8 @@ class BunnyAce:
                 # ACE is back.
                 self._preload_retry[gate] = not self._connected
                 raise
-            self._feed(gate, self.feed_length, self.feed_speed, 0)
+            self._feed(
+                gate, self.gate_feed_length[gate], self.feed_speed, 0)
             self._set_gate_preloaded(gate, True)
             self.printer.send_event('ace:preload_complete', extruder)
             self.log_always("Select AutoLoad from the menu")
@@ -1088,7 +1097,8 @@ class BunnyAce:
         self._validate_index(index)
         if self._gate_preloaded[index]:
             return
-        self._feed(index, self.feed_length, self.feed_speed, 0)
+        self._feed(
+            index, self.gate_feed_length[index], self.feed_speed, 0)
         self._set_gate_preloaded(index, True)
 
     cmd_ACE_FEED_help = 'Feeds filament from ACE'
